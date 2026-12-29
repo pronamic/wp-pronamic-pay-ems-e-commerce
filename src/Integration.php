@@ -48,7 +48,7 @@ class Integration extends AbstractGatewayIntegration {
 
 		parent::__construct( $args );
 
-		$this->action_url = $args['action_url'];
+		$this->action_url = \is_string( $args['action_url'] ) ? $args['action_url'] : Client::ACTION_URL_PRODUCTION;
 
 		// Actions
 		$function = [ __NAMESPACE__ . '\Listener', 'listen' ];
@@ -145,9 +145,9 @@ class Integration extends AbstractGatewayIntegration {
 
 		$config->set_action_url( $this->action_url );
 
-		$config->storename = get_post_meta( $post_id, '_pronamic_gateway_ems_ecommerce_storename', true );
-		$config->secret    = get_post_meta( $post_id, '_pronamic_gateway_ems_ecommerce_secret', true );
-		$config->order_id  = get_post_meta( $post_id, '_pronamic_gateway_ems_ecommerce_order_id', true );
+		$config->storename = $this->get_meta( $post_id, 'ems_ecommerce_storename' );
+		$config->secret    = $this->get_meta( $post_id, 'ems_ecommerce_secret' );
+		$config->order_id  = $this->get_meta( $post_id, 'ems_ecommerce_order_id' );
 
 		return $config;
 	}

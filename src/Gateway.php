@@ -70,6 +70,9 @@ class Gateway extends Core_Gateway {
 	 */
 	public function start( Payment $payment ) {
 		$payment->set_action_url( $this->client->get_action_url() );
+
+		// Always store a date/time, so payments without were started before it was stored.
+		$this->add_transaction_datetime( $payment );
 	}
 
 	/**
@@ -87,7 +90,12 @@ class Gateway extends Core_Gateway {
 		$this->client->set_return_url( home_url( '/' ) );
 		$this->client->set_notification_url( home_url( '/' ) );
 		$this->client->set_amount( $payment->get_total_amount() );
-		$this->client->set_issuer_id( $payment->get_meta( 'issuer' ) );
+
+		$issuer_id = $payment->get_meta( 'issuer' );
+
+		if ( \is_string( $issuer_id ) ) {
+			$this->client->set_issuer_id( $issuer_id );
+		}
 
 		/**
 		 * We set the checkout option to `combinedpage` for iDEAL 2.0 transactions:
@@ -104,7 +112,7 @@ class Gateway extends Core_Gateway {
 		$order_id = $payment->format_string( (string) $this->config->order_id );
 
 		if ( '' === $order_id ) {
-			$order_id = $payment->get_id();
+			$order_id = (string) $payment->get_id();
 		}
 
 		$this->client->set_order_id( $order_id );
@@ -132,7 +140,154 @@ class Gateway extends Core_Gateway {
 			$this->client->set_payment_method( $payment_method );
 		}
 
+		$this->add_transaction_datetime( $payment );
+
+		$payment->save();
+
 		return $this->client->get_fields();
+	}
+
+	/**
+	 * Add the transaction date/time of the request to the payment.
+	 *
+	 * Every time the payment form is displayed a new date/time is sent, the
+	 * customer can complete the payment with each of these forms.
+	 *
+	 * @param Payment $payment Payment.
+	 * @return void
+	 */
+	private function add_transaction_datetime( Payment $payment ) {
+		$values = $this->get_transaction_datetimes( $payment );
+
+		$values[] = $this->client->get_transaction_datetime()->format( 'Y:m:d-H:i:s' );
+
+		$payment->set_meta( 'ems_ecommerce_txndatetime', \implode( ',', \array_unique( $values ) ) );
+	}
+
+	/**
+	 * Get the transaction date/times that were sent for the payment.
+	 *
+	 * @param Payment $payment Payment.
+	 * @return string[]
+	 */
+	private function get_transaction_datetimes( Payment $payment ) {
+		$value = $payment->get_meta( 'ems_ecommerce_txndatetime' );
+
+		return \is_string( $value ) ? \array_filter( \explode( ',', $value ) ) : [];
+	}
+
+	/**
+	 * Get posted value.
+	 *
+	 * @param string $key Key.
+	 * @return string
+	 */
+	private function get_post_value( $key ) {
+		// phpcs:disable WordPress.Security.NonceVerification.Missing -- The response is validated with a hash.
+		if ( ! \array_key_exists( $key, $_POST ) || ! \is_string( $_POST[ $key ] ) ) {
+			return '';
+		}
+
+		return \sanitize_text_field( \wp_unslash( $_POST[ $key ] ) );
+		// phpcs:enable WordPress.Security.NonceVerification.Missing
+	}
+
+	/**
+	 * Check if the posted response is valid for the specified payment.
+	 *
+	 * @param Payment $payment Payment.
+	 * @return bool
+	 */
+	public function is_valid_response( Payment $payment ) {
+		$approval_code = $this->get_post_value( 'approval_code' );
+		$charge_total  = $this->get_post_value( 'chargetotal' );
+		$currency      = $this->get_post_value( 'currency' );
+		$txndatetime   = $this->get_post_value( 'txndatetime' );
+
+		if ( '' === $approval_code ) {
+			return false;
+		}
+
+		// Hash.
+		$input_hash  = $this->get_post_value( 'response_hash' );
+		$hash_values = [
+			$this->client->get_secret(),
+			$approval_code,
+			$charge_total,
+			$currency,
+			$txndatetime,
+			$this->client->get_storename(),
+		];
+
+		if ( '' !== $this->get_post_value( 'notification_hash' ) ) {
+			$input_hash  = $this->get_post_value( 'notification_hash' );
+			$hash_values = [
+				$charge_total,
+				$this->client->get_secret(),
+				$currency,
+				$txndatetime,
+				$this->client->get_storename(),
+				$approval_code,
+			];
+		}
+
+		if ( ! \hash_equals( Client::compute_hash( $hash_values ), \strtolower( $input_hash ) ) ) {
+			return false;
+		}
+
+		// Amount, EMS supports a dot or comma as decimal separator.
+		$total_amount = $payment->get_total_amount();
+
+		$charge_total = \str_replace( ',', '.', $charge_total );
+
+		if ( ! \is_numeric( $charge_total ) || \number_format( (float) $charge_total, 2, '.', '' ) !== $total_amount->number_format( 2, '.', '' ) ) {
+			return false;
+		}
+
+		if ( (int) $currency !== (int) $total_amount->get_currency()->get_numeric_code() ) {
+			return false;
+		}
+
+		/**
+		 * Transaction date/time, not available for payments that were started
+		 * before the date/time was stored.
+		 */
+		$datetimes = $this->get_transaction_datetimes( $payment );
+
+		if ( [] !== $datetimes && ! \in_array( $txndatetime, $datetimes, true ) ) {
+			return false;
+		}
+
+		return ! $this->is_approval_code_used( $payment, $approval_code );
+	}
+
+	/**
+	 * Check if a successful approval code is already used for another payment.
+	 *
+	 * The approval code of a successful transaction contains the unique
+	 * reference number of the transaction.
+	 *
+	 * @param Payment $payment       Payment.
+	 * @param string  $approval_code Approval code.
+	 * @return bool
+	 */
+	private function is_approval_code_used( Payment $payment, $approval_code ) {
+		if ( 'Y' !== \substr( $approval_code, 0, 1 ) ) {
+			return false;
+		}
+
+		$post_ids = \get_posts(
+			[
+				'fields'      => 'ids',
+				'meta_key'    => '_pronamic_payment_ems_ecommerce_approval_code', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
+				'meta_value'  => $approval_code, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value
+				'numberposts' => 2,
+				'post_status' => 'any',
+				'post_type'   => 'pronamic_payment',
+			]
+		);
+
+		return [] !== \array_diff( $post_ids, [ (int) $payment->get_id() ] );
 	}
 
 	/**
@@ -142,55 +297,12 @@ class Gateway extends Core_Gateway {
 	 * @return void
 	 */
 	public function update_status( Payment $payment ) {
+		if ( ! $this->is_valid_response( $payment ) ) {
+			return;
+		}
+
 		// phpcs:disable WordPress.Security.NonceVerification.Missing
-		if ( ! \array_key_exists( 'approval_code', $_POST ) ) {
-			return;
-		}
-
-		$approval_code = \sanitize_text_field( \wp_unslash( $_POST['approval_code'] ) );
-
-		$input_hash = null;
-
-		$hash_values = [];
-
-		if ( \array_key_exists( 'response_hash', $_POST ) ) {
-			// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Use raw hash input in comparison.
-			$input_hash = \wp_unslash( $_POST['response_hash'] );
-
-			$hash_values = [
-				$this->client->get_secret(),
-				$approval_code,
-				array_key_exists( 'chargetotal', $_POST ) ? \sanitize_text_field( \wp_unslash( $_POST['chargetotal'] ) ) : '',
-				array_key_exists( 'currency', $_POST ) ? \sanitize_text_field( \wp_unslash( $_POST['currency'] ) ) : '',
-				array_key_exists( 'txndatetime', $_POST ) ? \sanitize_text_field( \wp_unslash( $_POST['txndatetime'] ) ) : '',
-				$this->client->get_storename(),
-			];
-		}
-
-		if ( \array_key_exists( 'notification_hash', $_POST ) ) {
-			// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Use raw hash input in comparison.
-			$input_hash = \wp_unslash( $_POST['notification_hash'] );
-
-			$hash_values = [
-				array_key_exists( 'chargetotal', $_POST ) ? \sanitize_text_field( \wp_unslash( $_POST['chargetotal'] ) ) : '',
-				$this->client->get_secret(),
-				array_key_exists( 'currency', $_POST ) ? \sanitize_text_field( \wp_unslash( $_POST['currency'] ) ) : '',
-				array_key_exists( 'txndatetime', $_POST ) ? \sanitize_text_field( \wp_unslash( $_POST['txndatetime'] ) ) : '',
-				$this->client->get_storename(),
-				$approval_code,
-			];
-		}
-
-		if ( null === $input_hash || empty( $hash_values ) ) {
-			return;
-		}
-
-		$hash = Client::compute_hash( $hash_values );
-
-		// Check if the posted hash is equal to the calculated response or notification hash.
-		if ( 0 !== strcasecmp( $input_hash, $hash ) ) {
-			return;
-		}
+		$approval_code = $this->get_post_value( 'approval_code' );
 
 		$response_code = substr( $approval_code, 0, 1 );
 
@@ -217,9 +329,14 @@ class Gateway extends Core_Gateway {
 
 		$payment->set_status( $status );
 
+		// Stored as post meta, so payments can be found by the approval code of a successful transaction.
+		if ( PaymentStatus::SUCCESS === $status ) {
+			\update_post_meta( (int) $payment->get_id(), '_pronamic_payment_ems_ecommerce_approval_code', \wp_slash( $approval_code ) );
+		}
+
 		// Transaction ID.
 		if ( array_key_exists( 'endpointTransactionId', $_POST ) ) {
-			$transaction_id = \sanitize_text_field( \wp_unslash( $_POST['endpointTransactionId'] ) );
+			$transaction_id = $this->get_post_value( 'endpointTransactionId' );
 
 			$payment->set_transaction_id( $transaction_id );
 		}
@@ -257,7 +374,7 @@ class Gateway extends Core_Gateway {
 			$note .= sprintf(
 				'<dt>%s</dt><dd>%s</dd>',
 				\esc_html( $label ),
-				\esc_html( \sanitize_text_field( \wp_unslash( $_POST[ $key ] ) ) )
+				\esc_html( $this->get_post_value( $key ) )
 			);
 		}
 
