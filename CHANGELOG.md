@@ -5,7 +5,10 @@ All notable changes to this project will be documented in this file.
 This projects adheres to [Semantic Versioning](http://semver.org/) and [Keep a CHANGELOG](http://keepachangelog.com/).
 
 ## [Unreleased][unreleased]
--
+
+### Fixed
+
+- The listener now only handles responses that are valid for the payment. The amount, currency and transaction date/time are compared with the values that were sent ([#5](https://github.com/pronamic/wp-pronamic-pay-ems-e-commerce/issues/5)).
 
 ## [4.4.3] - 2025-11-11
 

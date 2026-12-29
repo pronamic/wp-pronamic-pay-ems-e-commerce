@@ -34,6 +34,16 @@ class Listener {
 			return;
 		}
 
+		$gateway = $payment->get_gateway();
+
+		if ( ! $gateway instanceof Gateway ) {
+			return;
+		}
+
+		if ( ! $gateway->is_valid_response( $payment ) ) {
+			return;
+		}
+
 		// Add note.
 		$note = sprintf(
 			/* translators: %s: payment provider name */
