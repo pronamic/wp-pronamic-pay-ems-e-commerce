@@ -21,12 +21,13 @@ class Listener {
 	 * @return void
 	 */
 	public static function listen() {
-		// phpcs:ignore WordPress.Security.NonceVerification.Missing
-		$payment_id = \array_key_exists( 'ems_notify_payment_id', $_POST ) ? \sanitize_text_field( \wp_unslash( $_POST['ems_notify_payment_id'] ) ) : null;
-
-		if ( null === $payment_id ) {
+		// phpcs:disable WordPress.Security.NonceVerification.Missing
+		if ( ! \array_key_exists( 'ems_notify_payment_id', $_POST ) || ! \is_string( $_POST['ems_notify_payment_id'] ) ) {
 			return;
 		}
+
+		$payment_id = \sanitize_text_field( \wp_unslash( $_POST['ems_notify_payment_id'] ) );
+		// phpcs:enable WordPress.Security.NonceVerification.Missing
 
 		$payment = get_pronamic_payment( $payment_id );
 

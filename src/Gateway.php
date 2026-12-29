@@ -90,7 +90,12 @@ class Gateway extends Core_Gateway {
 		$this->client->set_return_url( home_url( '/' ) );
 		$this->client->set_notification_url( home_url( '/' ) );
 		$this->client->set_amount( $payment->get_total_amount() );
-		$this->client->set_issuer_id( $payment->get_meta( 'issuer' ) );
+
+		$issuer_id = $payment->get_meta( 'issuer' );
+
+		if ( \is_string( $issuer_id ) ) {
+			$this->client->set_issuer_id( $issuer_id );
+		}
 
 		/**
 		 * We set the checkout option to `combinedpage` for iDEAL 2.0 transactions:
@@ -107,7 +112,7 @@ class Gateway extends Core_Gateway {
 		$order_id = $payment->format_string( (string) $this->config->order_id );
 
 		if ( '' === $order_id ) {
-			$order_id = $payment->get_id();
+			$order_id = (string) $payment->get_id();
 		}
 
 		$this->client->set_order_id( $order_id );
@@ -166,7 +171,9 @@ class Gateway extends Core_Gateway {
 	 * @return string[]
 	 */
 	private function get_transaction_datetimes( Payment $payment ) {
-		return \array_filter( \explode( ',', (string) $payment->get_meta( 'ems_ecommerce_txndatetime' ) ) );
+		$value = $payment->get_meta( 'ems_ecommerce_txndatetime' );
+
+		return \is_string( $value ) ? \array_filter( \explode( ',', $value ) ) : [];
 	}
 
 	/**
@@ -176,8 +183,13 @@ class Gateway extends Core_Gateway {
 	 * @return string
 	 */
 	private function get_post_value( $key ) {
-		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- The response is validated with a hash.
-		return \array_key_exists( $key, $_POST ) ? \sanitize_text_field( \wp_unslash( $_POST[ $key ] ) ) : '';
+		// phpcs:disable WordPress.Security.NonceVerification.Missing -- The response is validated with a hash.
+		if ( ! \array_key_exists( $key, $_POST ) || ! \is_string( $_POST[ $key ] ) ) {
+			return '';
+		}
+
+		return \sanitize_text_field( \wp_unslash( $_POST[ $key ] ) );
+		// phpcs:enable WordPress.Security.NonceVerification.Missing
 	}
 
 	/**
@@ -324,7 +336,7 @@ class Gateway extends Core_Gateway {
 
 		// Transaction ID.
 		if ( array_key_exists( 'endpointTransactionId', $_POST ) ) {
-			$transaction_id = \sanitize_text_field( \wp_unslash( $_POST['endpointTransactionId'] ) );
+			$transaction_id = $this->get_post_value( 'endpointTransactionId' );
 
 			$payment->set_transaction_id( $transaction_id );
 		}
@@ -362,7 +374,7 @@ class Gateway extends Core_Gateway {
 			$note .= sprintf(
 				'<dt>%s</dt><dd>%s</dd>',
 				\esc_html( $label ),
-				\esc_html( \sanitize_text_field( \wp_unslash( $_POST[ $key ] ) ) )
+				\esc_html( $this->get_post_value( $key ) )
 			);
 		}
 

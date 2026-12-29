@@ -20,3 +20,6 @@
 # WordPress
 /wordpress/
 /wp-content/
+
+# PHPLint
+/.phplint.cache/
